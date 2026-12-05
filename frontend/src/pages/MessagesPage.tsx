@@ -73,6 +73,8 @@ import { apiClient } from "../api/client"
 
 import UserPickerModal from "../components/UserPickerModal"
 
+import type { NewMessageState } from "../hooks/useWriteTo"
+
 import { useAuthStore } from "../store/authStore"
 
 import type {
@@ -2810,48 +2812,13 @@ const MessageBubble = memo(function MessageBubble({
           style={{ paddingLeft: !isOwn ? 28 : 0 }}
         >
           {(message.reactions ?? []).map((reaction) => (
-            <UnstyledButton
+            <MessageReactionChip
               key={reaction.reaction_type}
-              onClick={() => reactionMutation.mutate(reaction.reaction_type)}
-              disabled={reactionMutation.isPending}
-            >
-              <Box
-                px="xs"
-                py={2}
-                style={{
-                  display: "inline-flex",
-
-                  alignItems: "center",
-
-                  gap: 4,
-
-                  borderRadius: "var(--mantine-radius-xl)",
-
-                  backgroundColor: reaction.has_reacted
-                    ? "var(--mantine-color-blue-light)"
-                    : "var(--mantine-color-default-hover)",
-
-                  border: `1px solid ${
-                    reaction.has_reacted
-                      ? "var(--mantine-color-blue-light-color)"
-                      : "var(--mantine-color-default-border)"
-                  }`,
-
-                  cursor: "pointer",
-                }}
-              >
-                <Text size="xs" lh={1}>
-                  {reaction.emoji}
-                </Text>
-                <Text
-                  size="xs"
-                  fw={600}
-                  c={reaction.has_reacted ? "blue.7" : "gray.7"}
-                >
-                  {reaction.count}
-                </Text>
-              </Box>
-            </UnstyledButton>
+              reaction={reaction}
+              position={isOwn ? "top-end" : "top-start"}
+              onToggle={() => reactionMutation.mutate(reaction.reaction_type)}
+              isToggling={reactionMutation.isPending}
+            />
           ))}
         </Group>
       )}
@@ -2867,6 +2834,125 @@ const MessageBubble = memo(function MessageBubble({
     </>
   )
 })
+
+interface MessageReactionChipProps {
+  reaction: MessageReactionSummary
+
+  position: "top-start" | "top-end"
+
+  onToggle: () => void
+
+  isToggling: boolean
+}
+
+/**
+ * One emoji under a message with its count. A tap shows who reacted, as in the
+ * forum, with the link to add or take back your own; a tap on the chip used
+ * to toggle your reaction straight away and never said who the others were.
+ */
+function MessageReactionChip({
+  reaction,
+  position,
+  onToggle,
+  isToggling,
+}: MessageReactionChipProps) {
+  const [opened, setOpened] = useState(false)
+
+  return (
+    <Popover
+      opened={opened}
+      onChange={setOpened}
+      position={position}
+      withArrow
+      shadow="md"
+    >
+      <Popover.Target>
+        <UnstyledButton
+          onClick={() => setOpened((o) => !o)}
+          aria-label={`${reaction.emoji} ${reaction.count}: se hvem der har reageret`}
+        >
+          <Box
+            px="xs"
+            py={2}
+            style={{
+              display: "inline-flex",
+
+              alignItems: "center",
+
+              gap: 4,
+
+              borderRadius: "var(--mantine-radius-xl)",
+
+              backgroundColor: reaction.has_reacted
+                ? "var(--mantine-color-blue-light)"
+                : "var(--mantine-color-default-hover)",
+
+              border: `1px solid ${
+                reaction.has_reacted
+                  ? "var(--mantine-color-blue-light-color)"
+                  : "var(--mantine-color-default-border)"
+              }`,
+
+              cursor: "pointer",
+            }}
+          >
+            <Text size="xs" lh={1}>
+              {reaction.emoji}
+            </Text>
+            <Text
+              size="xs"
+              fw={600}
+              c={reaction.has_reacted ? "blue.7" : "gray.7"}
+            >
+              {reaction.count}
+            </Text>
+          </Box>
+        </UnstyledButton>
+      </Popover.Target>
+      <Popover.Dropdown p="sm">
+        <Stack gap="xs">
+          <Text size="xs" fw={600} c="dimmed">
+            {reaction.emoji}
+          </Text>
+          {reaction.users.map((reactor) => (
+            <Group key={reactor.id} gap="xs" wrap="nowrap">
+              <Avatar size="sm" radius="xl">
+                {reactor.first_name?.[0]}
+                {reactor.last_name?.[0]}
+              </Avatar>
+              <UserLink
+                id={reactor.id}
+                firstName={reactor.first_name}
+                lastName={reactor.last_name}
+                size="sm"
+              />
+            </Group>
+          ))}
+          <UnstyledButton
+            mt={4}
+            disabled={isToggling}
+            onClick={() => {
+              setOpened(false)
+
+              onToggle()
+            }}
+            style={{ alignSelf: "flex-start" }}
+          >
+            <Text
+              size="xs"
+              c={reaction.has_reacted ? "red.6" : "blue.6"}
+              style={{ textDecoration: "underline", cursor: "pointer" }}
+            >
+              {reaction.has_reacted
+                ? "Fjern din reaktion"
+                : "Tilføj din reaktion"}
+            </Text>
+          </UnstyledButton>
+        </Stack>
+      </Popover.Dropdown>
+    </Popover>
+  )
+}
 
 const NEW_MESSAGE_DRAFT = "msg-new"
 
@@ -2902,6 +2988,15 @@ function NewConversationArea({
   const searchInputRef = useRef<HTMLInputElement>(null)
 
   const recipientsRestoredRef = useRef(false)
+
+  // Recipients chosen on another page ("Skriv til madhold"). They replace an
+  // earlier draft's recipients: the reader just asked to write to them.
+  const location = useLocation()
+
+  const navigate = useNavigate()
+
+  const presetRecipientIds = (location.state as NewMessageState | null)
+    ?.recipientIds
 
   // Fetch users for search
 
@@ -2973,6 +3068,20 @@ function NewConversationArea({
 
     recipientsRestoredRef.current = true
 
+    if (presetRecipientIds && presetRecipientIds.length > 0) {
+      setSelectedUsers(
+        presetRecipientIds.flatMap((id) =>
+          users.filter((u) => u.id === id && u.id !== currentUser?.id),
+        ),
+      )
+
+      // Once taken over they are the draft's recipients, kept like any other;
+      // a reload must not put back someone the reader has removed since.
+      navigate(location.pathname, { replace: true, state: null })
+
+      return
+    }
+
     loadDraft(NEW_MESSAGE_RECIPIENTS_DRAFT)
       .then((saved) => {
         if (!saved) return
@@ -2986,6 +3095,8 @@ function NewConversationArea({
         setSelectedUsers((current) => (current.length > 0 ? current : restored))
       })
       .catch(() => clearDraft(NEW_MESSAGE_RECIPIENTS_DRAFT))
+    // Read once, when the user list arrives.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [users])
 
   useEffect(() => {

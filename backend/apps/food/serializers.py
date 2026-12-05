@@ -1002,12 +1002,14 @@ class GenerateTeamsSerializer(serializers.Serializer):
     A real run publishes the plan to every cook and closes the wish form, so
     before the wish deadline it needs ``before_deadline: true`` — the admin's
     explicit "yes, plan now, without the people who haven't answered yet".
-    A dry run (Forhåndsvisning) is allowed at any time.
+    A dry run (the preview "Generer hold" shows first) is allowed at any time.
     """
 
     cycle_id = serializers.IntegerField()
     dry_run = serializers.BooleanField(default=False)
     before_deadline = serializers.BooleanField(default=False)
+    # The preview's plan_hash: a real run then saves only that exact plan.
+    plan_hash = serializers.CharField(required=False, allow_blank=True, max_length=64)
 
     def validate_cycle_id(self, value: int) -> int:
         try:
@@ -1058,6 +1060,8 @@ class TeamGenerationResultSerializer(serializers.Serializer):
     warnings = serializers.ListField(child=serializers.CharField())
     dropped_dates = serializers.ListField(child=serializers.CharField())
     teams = PlannedTeamSerializer(many=True)
+    plan_hash = serializers.CharField()
+    plan_changed = serializers.BooleanField()
 
 
 class DefaultCookingDaysSerializer(serializers.Serializer):

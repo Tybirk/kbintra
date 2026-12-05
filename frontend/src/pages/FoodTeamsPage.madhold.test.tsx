@@ -58,6 +58,10 @@ vi.mock("../api/food", () => ({ foodApi: api }))
 
 vi.mock("../api/forum", () => ({ forumApi: { getSubgroups: vi.fn() } }))
 
+const messaging = vi.hoisted(() => ({ getConversations: vi.fn() }))
+
+vi.mock("../api/messaging", () => ({ messagingApi: messaging }))
+
 const profile: MyFoodProfile = {
   can_be_head_chef: false,
   prefers_cooking_with_housemate: false,
@@ -963,29 +967,73 @@ describe("F6: the Bytte badge counts what you can answer", () => {
   })
 })
 
-describe("C3: Generer hold asks first", () => {
+describe("C3: Generer hold shows the plan, and sends it out only when approved", () => {
+  const plan = {
+    ...generationResult,
+    teams_created: 0,
+    plan_hash: "abc123",
+    teams: [
+      {
+        date: "2030-10-14",
+        members: [
+          {
+            name: "Åse Ørsted",
+            house_number: "12",
+            is_over_50: true,
+            can_be_head_chef: true,
+            prefers_housemate: false,
+          },
+        ],
+      },
+    ],
+  }
+
   beforeEach(() => {
     setUser(true)
 
-    api.generateTeams.mockResolvedValue(generationResult)
+    api.generateTeams.mockImplementation((_id: number, dryRun: boolean) =>
+      Promise.resolve(dryRun ? plan : { ...plan, teams_created: 1 }),
+    )
   })
 
-  it("before the deadline: warns, and sends before_deadline once confirmed", async () => {
-    api.getCycles.mockResolvedValue([cycle])
+  async function openPreview() {
+    const user = userEvent.setup()
 
     renderAt("/madhold/admin")
-
-    const user = userEvent.setup()
 
     await user.click(
       await screen.findByRole("button", { name: "Generer hold" }),
     )
 
-    const dialog = await screen.findByRole("dialog")
+    return { user, dialog: await screen.findByRole("dialog") }
+  }
+
+  it("a tap previews: shows every team and says nothing was saved", async () => {
+    api.getCycles.mockResolvedValue([cycle])
+
+    const { dialog } = await openPreview()
+
+    expect(api.generateTeams).toHaveBeenCalledTimes(1)
+
+    expect(api.generateTeams.mock.calls[0].slice(0, 2)).toEqual([7, true])
+
+    expect(within(dialog).getByText("Forslag til hold")).toBeTruthy()
 
     expect(
-      within(dialog).getByText(/alle kokke får besked/),
-    ).toBeInTheDocument()
+      within(dialog).getByText(/Intet er gemt, og ingen har fået besked/),
+    ).toBeTruthy()
+
+    expect(within(dialog).getByText("Åse Ørsted")).toBeTruthy()
+
+    expect(
+      within(dialog).getByRole("button", { name: "Hent som regneark" }),
+    ).toBeTruthy()
+  })
+
+  it("before the deadline: warns, and approval sends before_deadline and the plan", async () => {
+    api.getCycles.mockResolvedValue([cycle])
+
+    const { user, dialog } = await openPreview()
 
     expect(
       within(dialog).getByText(
@@ -994,15 +1042,24 @@ describe("C3: Generer hold asks first", () => {
       ),
     ).toBeInTheDocument()
 
-    expect(api.generateTeams).not.toHaveBeenCalled()
-
     await user.click(
-      within(dialog).getByRole("button", { name: "Ja, generer før deadline" }),
+      within(dialog).getByRole("button", {
+        name: "Godkend før deadline og send ud",
+      }),
     )
 
     await waitFor(() =>
-      expect(api.generateTeams).toHaveBeenCalledWith(7, false, true),
+      expect(api.generateTeams).toHaveBeenLastCalledWith(
+        7,
+        false,
+        true,
+        "abc123",
+      ),
     )
+
+    expect(
+      await screen.findByText("Holdgenerering resultat"),
+    ).toBeInTheDocument()
   })
 
   it("after the deadline: no warning, and no before_deadline", async () => {
@@ -1010,83 +1067,194 @@ describe("C3: Generer hold asks first", () => {
       { ...cycle, wish_deadline: dayjs().subtract(1, "day").toISOString() },
     ])
 
-    renderAt("/madhold/admin")
-
-    const user = userEvent.setup()
-
-    await user.click(
-      await screen.findByRole("button", { name: "Generer hold" }),
-    )
-
-    const dialog = await screen.findByRole("dialog")
+    const { user, dialog } = await openPreview()
 
     expect(
       within(dialog).queryByText("Deadline for ønsker er ikke nået"),
     ).not.toBeInTheDocument()
 
     await user.click(
-      within(dialog).getByRole("button", { name: "Ja, generer hold" }),
+      within(dialog).getByRole("button", { name: "Godkend og send ud" }),
     )
 
     await waitFor(() =>
-      expect(api.generateTeams).toHaveBeenCalledWith(7, false, false),
+      expect(api.generateTeams).toHaveBeenLastCalledWith(
+        7,
+        false,
+        false,
+        "abc123",
+      ),
     )
   })
 
-  it("Forhåndsvisning runs at once, without asking", async () => {
-    api.getCycles.mockResolvedValue([cycle])
+  it("a plan changed since the preview is shown again to approve", async () => {
+    api.getCycles.mockResolvedValue([
+      { ...cycle, wish_deadline: dayjs().subtract(1, "day").toISOString() },
+    ])
 
-    renderAt("/madhold/admin")
+    api.generateTeams.mockImplementation((_id: number, dryRun: boolean) =>
+      Promise.resolve(
+        dryRun
+          ? plan
+          : {
+              ...plan,
+              success: false,
+              plan_changed: true,
+              plan_hash: "def456",
+              message: "Planen er ændret",
+            },
+      ),
+    )
 
-    await userEvent
-      .setup()
-      .click(await screen.findByRole("button", { name: "Forhåndsvisning" }))
+    const { user, dialog } = await openPreview()
 
-    await waitFor(() => expect(api.generateTeams).toHaveBeenCalledTimes(1))
+    await user.click(
+      within(dialog).getByRole("button", { name: "Godkend og send ud" }),
+    )
 
-    expect(api.generateTeams.mock.calls[0].slice(0, 2)).toEqual([7, true])
+    await waitFor(() =>
+      expect(notifications.show).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Planen er ændret" }),
+      ),
+    )
 
-    expect(api.generateTeams.mock.calls[0][2]).toBeFalsy()
+    expect(screen.getByText("Forslag til hold")).toBeInTheDocument()
+
+    await user.click(screen.getByRole("button", { name: "Godkend og send ud" }))
+
+    await waitFor(() =>
+      expect(api.generateTeams).toHaveBeenLastCalledWith(
+        7,
+        false,
+        false,
+        "def456",
+      ),
+    )
   })
 
-  it("Forhåndsvisning shows every team and says nothing was saved", async () => {
+  it("a refused plan has nothing to approve", async () => {
     api.getCycles.mockResolvedValue([cycle])
 
     api.generateTeams.mockResolvedValue({
       ...generationResult,
+      success: false,
+      message: "Kunne ikke lægge planen",
       teams_created: 0,
-      teams: [
-        {
-          date: "2030-10-14",
-          members: [
-            {
-              name: "Åse Ørsted",
-              house_number: "12",
-              is_over_50: true,
-              can_be_head_chef: true,
-              prefers_housemate: false,
-            },
-          ],
-        },
-      ],
     })
 
-    renderAt("/madhold/admin")
+    const { dialog } = await openPreview()
+
+    expect(
+      within(dialog).queryByRole("button", { name: /Godkend/ }),
+    ).not.toBeInTheDocument()
+
+    expect(within(dialog).getByRole("button", { name: "Luk" })).toBeTruthy()
+  })
+})
+
+describe("Skriv til madhold", () => {
+  const bo = {
+    id: 3,
+    first_name: "Bo",
+    last_name: "Bæk",
+    profile_picture: null,
+  }
+
+  function MessagesProbe() {
+    const location = useLocation()
+
+    return (
+      <div data-testid="besked-state">{JSON.stringify(location.state)}</div>
+    )
+  }
+
+  function renderWithMessages(path: string) {
+    return render(
+      <>
+        <Routes>
+          <Route path="/madhold/:tab" element={<FoodTeamsPage />} />
+          <Route path="/beskeder/:conversationId" element={<MessagesProbe />} />
+        </Routes>
+        <LocationProbe />
+      </>,
+      { initialEntries: [path] },
+    )
+  }
+
+  it("on Mine hold opens a new message to the rest of the team", async () => {
+    messaging.getConversations.mockResolvedValue([])
+
+    api.getMyTeams.mockResolvedValue([
+      {
+        ...myTeam,
+        members: [
+          ...myTeam.members,
+          {
+            id: 56,
+            user: anna,
+            house_number: "4",
+            is_own: false,
+            created_at: "",
+          },
+          {
+            id: 57,
+            user: bo,
+            house_number: "5",
+            is_own: false,
+            created_at: "",
+          },
+        ],
+      },
+    ])
+
+    renderWithMessages("/madhold/mine-hold")
 
     await userEvent
       .setup()
-      .click(await screen.findByRole("button", { name: "Forhåndsvisning" }))
+      .click(await screen.findByRole("button", { name: "Skriv til madhold" }))
 
-    expect(await screen.findByText("Forhåndsvisning af hold")).toBeTruthy()
-
-    expect(
-      screen.getByText(/Intet er gemt, og ingen har fået besked/),
-    ).toBeTruthy()
-
-    expect(screen.getByText("Åse Ørsted")).toBeTruthy()
+    await waitFor(() =>
+      expect(screen.getByTestId("location")).toHaveTextContent("/beskeder/ny"),
+    )
 
     expect(
-      screen.getByRole("button", { name: "Hent som regneark" }),
-    ).toBeTruthy()
+      JSON.parse(screen.getByTestId("besked-state").textContent ?? "null"),
+    ).toEqual({ recipientIds: [2, 3] })
+  })
+
+  it("on Alle hold opens the chat that already has exactly the team", async () => {
+    messaging.getConversations.mockResolvedValue([
+      { id: 90, other_participants: [anna] },
+      { id: 91, other_participants: [bo, anna] },
+    ])
+
+    api.getTeams.mockResolvedValue([
+      {
+        id: 40,
+        date: "2030-10-20",
+        day_name: "Mandag",
+        member_count: 2,
+        is_my_team: false,
+        members_display: "Anna, Bo",
+        members_preview: [anna, bo].map((u) => ({
+          user_id: u.id,
+          first_name: u.first_name,
+          house_number: "4",
+          profile_picture: null,
+          is_own: false,
+          is_housemate: false,
+        })),
+      },
+    ])
+
+    renderWithMessages("/madhold/alle-hold")
+
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Skriv til madhold" }))
+
+    await waitFor(() =>
+      expect(screen.getByTestId("location")).toHaveTextContent("/beskeder/91"),
+    )
   })
 })

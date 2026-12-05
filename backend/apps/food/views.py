@@ -1602,7 +1602,10 @@ class GenerateTeamsView(APIView):
 
         # Run team generation
         generator = TeamGenerator(cycle)
-        result = generator.generate(save=not dry_run)
+        result = generator.generate(
+            save=not dry_run,
+            expected_plan=serializer.validated_data.get("plan_hash") or None,
+        )
 
         # A saved plan is the one thing in madhold that every cook needs to hear
         # about, so announce it here rather than leaving the 20:00 reminder the

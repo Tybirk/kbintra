@@ -59,7 +59,7 @@ Teams are planned in explicit `FoodTeamCycle` periods with status flow: `COLLECT
 The two moments that matter to ~90 people used to pass in silence. Both now fan out through Huey, because each one touches every resident with an email and a push behind it and the admin should not wait for that inside their request:
 
 - **Opening** — `POST cycles/` fires `notify_residents_of_new_cycle` (invitation or pause check, see below). `send_wish_deadline_reminders` then runs daily at 17:30 and nudges anyone who still owes a wish once the deadline is inside `WISH_REMINDER_LEAD_HOURS` (48h, wider than the task's own daily period so a deadline at any hour is caught). `FoodTeamCycle.wish_reminder_sent_at` guards it to one nudge per period, and is stamped even when nobody needed nudging — "has this period had its reminder?" must have exactly one answer.
-- **Planning** — a real (non-dry-run) generation that saved teams fires `notify_food_team_plan_ready`, which tells each cook their own days in one message (`FOOD_TEAM_PLAN_READY`, "Dine maddage: …") rather than one per shift. It fires again on a regeneration after a reset, because the plan really did change. A dry run and a run that saved nothing announce nothing. Because a real run publishes the plan and closes the wish form, `generate-teams/` refuses it before the wish deadline unless the body carries `before_deadline: true`; the UI asks for that in a confirmation modal ("Generer hold" always confirms, "Forhåndsvisning" never does).
+- **Planning** — a real (non-dry-run) generation that saved teams fires `notify_food_team_plan_ready`, which tells each cook their own days in one message (`FOOD_TEAM_PLAN_READY`, "Dine maddage: …") rather than one per shift. It fires again on a regeneration after a reset, because the plan really did change. A dry run and a run that saved nothing announce nothing. Because a real run publishes the plan and closes the wish form, `generate-teams/` refuses it before the wish deadline unless the body carries `before_deadline: true`; the UI asks for that on the preview's approve button (see "Checking a plan before it is published").
 
 Both hooks hang off the **views** (`POST cycles/`, `POST generate-teams/`), not off `TeamGenerator` or the model, so `seed_food_teams_test` and the Django shell stay silent — publishing a plan is a deliberate admin action, not a side effect of writing rows.
 
@@ -128,9 +128,17 @@ overview lists them on their own, so the flag can be undone.
 ### Checking a plan before it is published
 
 `generate-teams/` returns the plan itself in `teams` (date, then each cook's name, house
-number and flags), on a dry run as well as a real one. "Forhåndsvisning" shows it in the
-result modal, with a CSV download (semicolon-separated with a BOM, so Danish Excel opens
-it as columns). A dry run saves nothing and notifies nobody. More than
+number and flags), on a dry run as well as a real one. "Generer hold" always runs a dry
+run first and shows the plan in the result modal ("Forslag til hold"), with a CSV
+download (semicolon-separated with a BOM, so Danish Excel opens it as columns). A dry run
+saves nothing and notifies nobody. The plan is published only from that preview, with
+"Godkend og send ud" ("Godkend før deadline og send ud" before the wish deadline, which
+sends `before_deadline`). The result carries `plan_hash`, a fingerprint of who cooks on
+which date; the approval sends it back, and the real run saves only if it still computes
+that plan. The generator is deterministic, but someone can change a wish between preview
+and approval: then nothing is saved and the response is the new plan with
+`plan_changed: true`, shown again for approval. A request without `plan_hash` (the
+Django shell, older clients) saves whatever it computes. More than
 `TeamGenerator.MAX_COOKS_PER_HOUSE` (2) cooks from one house is a warning, not a
 constraint. It usually means a child who isn't marked, so the warning and the
 Beboeroverblik alert name everyone in that house.
@@ -194,6 +202,8 @@ A shift is a household's evening, so both halves of it are told about it:
 - The 20:00 reminder task notifies each cook and then the rest of each cook's house (`notify_food_team_housemate_reminder`, "Anna har madhold i morgen"). It reuses `FOOD_TEAM_REMINDER`, so one preference governs both, and it skips housemates who are on the team themselves — nobody gets two reminders for one evening.
 
 Mine hold offers your maddage for your own calendar: `teams/my/ical/` is the same list as `teams/my/` as one .ics download, and `teams/<id>/ical/` is one of those days, behind the icon on its card (`services/team_calendar.py`). Every event runs 15:00-20:00 Danish time (`constants.FOOD_TEAM_CALENDAR_START/END`). It downloads the same way as the event .ics. It is a one-off file and not a subscription, so a day swapped later has to be corrected in the calendar by hand; the toast after the download says so.
+
+Every card on Mine hold and Alle hold has "Skriv til madhold" (`useWriteTo` in the frontend): it opens the chat that has exactly that team already, or "Ny besked" with the team as recipients (passed as router state), so nothing is created until the first message is sent and a second tap doesn't start a second group chat. No backend: it is the ordinary conversation endpoint.
 
 "Household" is the house (`utils.housemates_of`); that is the only grouping the app has, and what "min medbeboer" already meant here.
 

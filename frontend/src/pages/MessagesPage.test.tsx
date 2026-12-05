@@ -39,6 +39,8 @@ vi.mock("../api/messaging", () => ({
     markAsRead: vi.fn(),
 
     getUnreadCount: vi.fn(),
+
+    toggleMessageReaction: vi.fn(),
   },
 
   chatWs: {
@@ -1316,6 +1318,134 @@ describe("MessagesPage", () => {
       renderMessagesPage(`/beskeder/ny`)
 
       expect(await screen.findByText("Til:")).toBeInTheDocument()
+    })
+
+    it("starts with the recipients another page picked (Skriv til madhold)", async () => {
+      render(
+        <Routes>
+          <Route path="/beskeder/:conversationId?" element={<MessagesPage />} />
+        </Routes>,
+        {
+          initialEntries: [
+            { pathname: "/beskeder/ny", state: { recipientIds: [2, 3] } },
+          ],
+        },
+      )
+
+      expect(
+        await screen.findByText("Gruppesamtale med 2 personer"),
+      ).toBeInTheDocument()
+
+      await waitFor(async () =>
+        expect(await loadDraft("msg-new-recipients")).toBe("[2,3]"),
+      )
+    })
+  })
+
+  describe("Reactions", () => {
+    const alice: Participant = mockGroupConversation.other_participants[0]
+
+    const reacted: Message = {
+      id: 1,
+
+      conversation: 2,
+
+      sender: alice,
+
+      content: "Hvem tager desserten?",
+
+      is_own: false,
+
+      is_read: true,
+
+      is_system_message: false,
+
+      is_deleted: false,
+
+      edited_at: null,
+
+      created_at: "2024-01-15T14:00:00Z",
+
+      attachments: [],
+
+      reactions: [
+        {
+          reaction_type: "\u{1F44D}",
+
+          emoji: "\u{1F44D}",
+
+          count: 2,
+
+          has_reacted: true,
+
+          users: [
+            { id: 1, first_name: "Test", last_name: "User" },
+
+            { id: 3, first_name: "Bob", last_name: "Jones" },
+          ],
+        },
+      ],
+    }
+
+    beforeEach(() => {
+      vi.mocked(messagingApi.getConversations).mockResolvedValue([
+        mockGroupConversation,
+      ])
+
+      vi.mocked(messagingApi.getConversation).mockResolvedValue(
+        mockGroupConversation,
+      )
+
+      vi.mocked(messagingApi.getMessages).mockResolvedValue({
+        results: [reacted],
+
+        has_more: false,
+      })
+    })
+
+    it("a tap on a reaction shows who reacted, and does not toggle it", async () => {
+      const user = userEvent.setup()
+
+      renderMessagesPage(`/beskeder/2`)
+
+      await user.click(
+        await screen.findByRole("button", {
+          name: /se hvem der har reageret/,
+        }),
+      )
+
+      expect(
+        await screen.findByRole("link", { name: "Bob Jones" }),
+      ).toHaveAttribute("href", "/profil/3")
+
+      expect(screen.getByText("Fjern din reaktion")).toBeInTheDocument()
+
+      expect(messagingApi.toggleMessageReaction).not.toHaveBeenCalled()
+    })
+
+    it("takes back your own reaction from the list", async () => {
+      vi.mocked(messagingApi.toggleMessageReaction).mockResolvedValue(
+        undefined as never,
+      )
+
+      const user = userEvent.setup()
+
+      renderMessagesPage(`/beskeder/2`)
+
+      await user.click(
+        await screen.findByRole("button", {
+          name: /se hvem der har reageret/,
+        }),
+      )
+
+      await user.click(await screen.findByText("Fjern din reaktion"))
+
+      await waitFor(() =>
+        expect(messagingApi.toggleMessageReaction).toHaveBeenCalledWith(
+          1,
+          "\u{1F44D}",
+        ),
+      )
     })
   })
 })

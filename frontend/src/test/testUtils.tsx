@@ -6,7 +6,11 @@ import { MantineProvider } from "@mantine/core"
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 
-import { BrowserRouter, MemoryRouter } from "react-router-dom"
+import {
+  BrowserRouter,
+  MemoryRouter,
+  type InitialEntry,
+} from "react-router-dom"
 
 import { Notifications } from "@mantine/notifications"
 
@@ -16,7 +20,7 @@ interface WrapperProps {
 
 // Create a wrapper with all providers
 
-function createWrapper(initialEntries?: string[]) {
+function createWrapper(initialEntries?: InitialEntry[]) {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: {
@@ -42,7 +46,7 @@ function createWrapper(initialEntries?: string[]) {
 }
 
 interface CustomRenderOptions extends Omit<RenderOptions, "wrapper"> {
-  initialEntries?: string[]
+  initialEntries?: InitialEntry[]
 }
 
 // Custom render function that wraps with providers

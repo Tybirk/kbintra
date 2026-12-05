@@ -484,6 +484,10 @@ export const foodApi = {
     // confirmed it: whoever has not answered yet is planned from their
     // standing weekdays.
     beforeDeadline = false,
+
+    // The preview's plan_hash: the server saves only that exact plan, and
+    // otherwise returns the new one with plan_changed.
+    planHash?: string,
   ): Promise<TeamGenerationResult> => {
     const response = await apiClient.post("/food/generate-teams/", {
       cycle_id: cycleId,
@@ -491,6 +495,8 @@ export const foodApi = {
       dry_run: dryRun,
 
       ...(beforeDeadline ? { before_deadline: true } : {}),
+
+      ...(planHash ? { plan_hash: planHash } : {}),
     })
 
     return response.data

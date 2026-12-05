@@ -30,6 +30,8 @@ the lucky case, not the normal one, so they are scheduled separately and the
 admin is told, rather than one pair of wishes blocking the whole period.
 """
 
+import hashlib
+import json
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -108,6 +110,14 @@ class TeamGenerationResult:
     # The plan itself, date by date — also on a dry run, which is the point of
     # one: the admin checks who cooks when before anyone is told anything.
     teams: list[PlannedTeam] = field(default_factory=list)
+    # A fingerprint of who cooks when. The preview hands it to the admin, and
+    # the real run saves only if it still computes the same plan — so what goes
+    # out to every cook is exactly what the admin looked over.
+    plan_hash: str = ""
+    # The real run was refused because the plan is no longer the one previewed
+    # (someone changed a wish in between). Nothing was saved; ``teams`` is the
+    # new plan, to look over and approve again.
+    plan_changed: bool = False
 
 
 # A unit is a tuple of member user-ids (1 for singles, 2 for couples) plus the
@@ -295,6 +305,12 @@ class TeamGenerator:
                 )
             )
         return teams
+
+    def plan_hash(self) -> str:
+        """Fingerprint of the plan: which users cook on which date."""
+        plan = {d.isoformat(): sorted(uids) for d, uids in self.date_to_persons.items()}
+        payload = json.dumps(plan, sort_keys=True)
+        return hashlib.sha256(payload.encode()).hexdigest()[:16]
 
     def _trim_dates_to_capacity(self) -> None:
         """Drop trailing dates the community isn't big enough to staff.
@@ -1059,8 +1075,13 @@ class TeamGenerator:
 
         return teams_created
 
-    def generate(self, save: bool = True) -> TeamGenerationResult:
-        """Run the full team generation algorithm."""
+    def generate(self, save: bool = True, expected_plan: str | None = None) -> TeamGenerationResult:
+        """Run the full team generation algorithm.
+
+        With ``expected_plan`` (the ``plan_hash`` of a preview), a saving run
+        saves only if the plan is still that one; otherwise it saves nothing and
+        returns the new plan with ``plan_changed``.
+        """
         try:
             if not self.cooking_dates:
                 return TeamGenerationResult(
@@ -1086,6 +1107,11 @@ class TeamGenerator:
             self.run_assignment()
             self.validate_result()
 
+            plan_hash = self.plan_hash()
+            plan_changed = bool(save and expected_plan and expected_plan != plan_hash)
+            if plan_changed:
+                save = False
+
             teams_created = 0
             if save:
                 teams_created = self.save_teams()
@@ -1098,16 +1124,26 @@ class TeamGenerator:
                 0 < len(m) < self.TEAM_SIZE for m in self.date_to_persons.values()
             )
 
+            if plan_changed:
+                message = (
+                    "Planen er ændret, siden du så forslaget, fordi nogen har rettet deres "
+                    "ønsker. Intet er gemt. Se det nye forslag igennem, og godkend det igen."
+                )
+            elif success:
+                message = f"Genererede {teams_created} hold"
+            else:
+                message = "Generering gennemført med problemer"
+
             return TeamGenerationResult(
-                success=success,
-                message=f"Genererede {teams_created} hold"
-                if success
-                else "Generering gennemført med problemer",
+                success=success and not plan_changed,
+                message=message,
                 teams_created=teams_created,
                 unassigned_persons=unassigned_names,
                 warnings=self.warnings,
                 dropped_dates=[d.isoformat() for d in self.dropped_dates],
                 teams=self.planned_teams(),
+                plan_hash=plan_hash,
+                plan_changed=plan_changed,
             )
 
         except SchedulingError as e:

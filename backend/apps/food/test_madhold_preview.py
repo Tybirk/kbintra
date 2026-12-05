@@ -1,6 +1,6 @@
 """Checking a madhold plan before anyone hears about it.
 
-- A dry run ("Forhåndsvisning") returns the whole plan, team by team, and saves
+- A dry run (the preview "Generer hold" shows first) returns the whole plan, team by team, and saves
   and announces nothing.
 - A child with an account (``User.is_child``) is never a cook, whatever their age.
 - A house with more cooks than usual is flagged, since that is how a child who
@@ -277,3 +277,56 @@ class TestWarningsDescribeTheFinalPlan:
         names = {m.name.split()[0] for t in result.teams for m in t.members}
         assert {"Anne", "Helge"} <= names
         assert not any("kunne ikke placeres sammen" in w for w in result.warnings)
+
+
+@pytest.mark.django_db
+class TestApprovingThePreviewedPlan:
+    """ "Generer hold" previews first and saves only the plan the admin approved."""
+
+    def _post(self, api_client, admin_user, cycle, **body):
+        api_client.force_authenticate(user=admin_user)
+        return api_client.post(
+            reverse("food:generate-teams"), {"cycle_id": cycle.id, **body}, format="json"
+        )
+
+    def test_the_previewed_plan_is_saved_when_approved(self, api_client, admin_user):
+        cycle = _cycle(admin_user, days=2)
+        _residents(12)
+        preview = self._post(api_client, admin_user, cycle, dry_run=True).data
+
+        resp = self._post(api_client, admin_user, cycle, plan_hash=preview["plan_hash"])
+
+        assert resp.data["plan_changed"] is False
+        assert resp.data["teams_created"] == 2
+        assert resp.data["teams"] == preview["teams"]
+        assert resp.data["plan_hash"] == preview["plan_hash"]
+        assert Notification.objects.exists()
+
+    def test_a_plan_changed_since_the_preview_is_not_saved(self, api_client, admin_user):
+        from apps.food.models import FoodTeamWish
+
+        cycle = _cycle(admin_user, days=2)
+        people = _residents(12)
+        preview = self._post(api_client, admin_user, cycle, dry_run=True).data
+        # Someone changes their wish after the admin looked: only the other day.
+        on_day_one = next(
+            p
+            for p in people
+            if f"{p.first_name} {p.last_name}"
+            in [m["name"] for m in preview["teams"][0]["members"]]
+        )
+        FoodTeamWish.objects.create(
+            cycle=cycle, user=on_day_one, available_dates=[cycle.cooking_dates[1]]
+        )
+
+        resp = self._post(api_client, admin_user, cycle, plan_hash=preview["plan_hash"])
+
+        assert resp.status_code == 200
+        assert resp.data["plan_changed"] is True
+        assert resp.data["success"] is False
+        assert resp.data["teams_created"] == 0
+        assert resp.data["plan_hash"] != preview["plan_hash"]
+        assert not FoodTeam.objects.exists()
+        assert not Notification.objects.exists()
+        cycle.refresh_from_db()
+        assert cycle.status == CycleStatus.COLLECTING_WISHES

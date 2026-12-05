@@ -69,6 +69,7 @@ import {
   IconExternalLink,
   IconTrash,
   IconDownload,
+  IconMessage,
 } from "@tabler/icons-react"
 
 import dayjs from "dayjs"
@@ -82,6 +83,8 @@ import { forumApi } from "../api/forum"
 import { saveDraft } from "../utils/draftStorage"
 
 import { downloadTeamPlanCsv } from "../utils/teamPlanCsv"
+
+import { useWriteTo } from "../hooks/useWriteTo"
 
 import type {
   FoodTeam,
@@ -105,6 +108,9 @@ interface GenerateTeamsParams {
   dryRun: boolean
 
   beforeDeadline?: boolean
+
+  /** The preview's plan_hash, so only the plan the admin saw is saved. */
+  planHash?: string
 }
 
 // One cache entry for the food profile, read by both Min profil and Indsend
@@ -657,6 +663,35 @@ function TeamCooks({ cooks }: TeamCooksProps) {
         </Anchor>
       ))}
     </Group>
+  )
+}
+
+interface WriteToTeamButtonProps {
+  /** Everyone on the team; the reader is left out if they are on it. */
+  userIds: number[]
+}
+
+/**
+ * "Skriv til madhold": a message to the whole team, to agree on the menu or
+ * who buys what. Opens the chat with exactly them if there is one already.
+ */
+function WriteToTeamButton({ userIds }: WriteToTeamButtonProps) {
+  const { user } = useAuthStore()
+
+  const { writeTo, isOpening } = useWriteTo()
+
+  if (!userIds.some((id) => id !== user?.id)) return null
+
+  return (
+    <Button
+      size="xs"
+      variant="light"
+      leftSection={<IconMessage size={14} />}
+      loading={isOpening}
+      onClick={() => void writeTo(userIds)}
+    >
+      Skriv til madhold
+    </Button>
   )
 }
 
@@ -1703,8 +1738,15 @@ function AdminPanel({ canFoodAdmin }: AdminPanelProps) {
   const [generationResult, setGenerationResult] =
     useState<TeamGenerationResult | null>(null)
 
-  // A preview and a real run share the result modal; only the wording differs.
+  // A preview and a real run share the result modal. "Generer hold" always
+  // previews first: the plan is published only from the preview, with the
+  // admin's "Godkend", so they see exactly what goes out to every cook.
   const [generationWasDryRun, setGenerationWasDryRun] = useState(false)
+
+  // The period the open preview belongs to, which "Godkend" plans.
+  const [generationCycle, setGenerationCycle] = useState<FoodTeamCycle | null>(
+    null,
+  )
 
   const isMobile = useMediaQuery("(max-width: 48em)")
 
@@ -1748,15 +1790,34 @@ function AdminPanel({ canFoodAdmin }: AdminPanelProps) {
   // Generate teams mutation
 
   const generateTeamsMutation = useMutation({
-    mutationFn: ({ cycleId, dryRun, beforeDeadline }: GenerateTeamsParams) =>
-      foodApi.generateTeams(cycleId, dryRun, beforeDeadline),
+    mutationFn: ({
+      cycleId,
+      dryRun,
+      beforeDeadline,
+      planHash,
+    }: GenerateTeamsParams) =>
+      foodApi.generateTeams(cycleId, dryRun, beforeDeadline, planHash),
 
     onSuccess: (result, { dryRun }) => {
       setGenerationResult(result)
 
-      setGenerationWasDryRun(dryRun)
+      // Refused because someone changed a wish after the preview: nothing was
+      // saved, and the result is the new plan, to look over and approve again.
+      const stillAPreview = dryRun || !!result.plan_changed
 
-      if (dryRun) {
+      setGenerationWasDryRun(stillAPreview)
+
+      if (result.plan_changed) {
+        notifications.show({
+          title: "Planen er ændret",
+
+          message: "Se det nye forslag igennem, og godkend det igen.",
+
+          color: "yellow",
+        })
+      }
+
+      if (stillAPreview) {
         // Nothing was saved, so there is nothing to refresh; the modal is the news.
         return
       }
@@ -1785,6 +1846,18 @@ function AdminPanel({ canFoodAdmin }: AdminPanelProps) {
       showErrorNotification(error, "Kunne ikke generere hold.")
     },
   })
+
+  // A preview can be approved when it has a plan to save, for a period that
+  // has not been planned meanwhile.
+  const canApprove =
+    generationWasDryRun &&
+    !!generationCycle &&
+    generationCycle.status !== "finalized" &&
+    plannedTeams.length > 0 &&
+    !!generationResult?.plan_hash
+
+  const approveBeforeDeadline =
+    !!generationCycle && dayjs(generationCycle.wish_deadline).isAfter(dayjs())
 
   if (cyclesQuery.isLoading) {
     return (
@@ -1824,15 +1897,14 @@ function AdminPanel({ canFoodAdmin }: AdminPanelProps) {
               key={cycle.id}
               cycle={cycle}
               canFoodAdmin={canFoodAdmin}
-              onGenerate={(dryRun, beforeDeadline) =>
+              onGenerate={() => {
+                setGenerationCycle(cycle)
+
                 generateTeamsMutation.mutate({
                   cycleId: cycle.id,
-
-                  dryRun,
-
-                  beforeDeadline,
+                  dryRun: true,
                 })
-              }
+              }}
               isGenerating={generateTeamsMutation.isPending}
             />
           ))}
@@ -1844,9 +1916,7 @@ function AdminPanel({ canFoodAdmin }: AdminPanelProps) {
           opened={!!generationResult}
           onClose={() => setGenerationResult(null)}
           title={
-            generationWasDryRun
-              ? "Forhåndsvisning af hold"
-              : "Holdgenerering resultat"
+            generationWasDryRun ? "Forslag til hold" : "Holdgenerering resultat"
           }
           size="xl"
           fullScreen={isMobile}
@@ -1871,9 +1941,10 @@ function AdminPanel({ canFoodAdmin }: AdminPanelProps) {
                 variant="light"
                 icon={<IconInfoCircle size={16} />}
               >
-                Intet er gemt, og ingen har fået besked. Planen kan blive en
-                anden, når du trykker "Generer hold", hvis nogen nåede at ændre
-                deres ønsker i mellemtiden.
+                Intet er gemt, og ingen har fået besked endnu. Når du godkender,
+                bliver præcis denne plan gemt, og alle kokke får besked om deres
+                dage. Har nogen ændret deres ønsker i mellemtiden, får du et nyt
+                forslag at se først.
               </Alert>
             ) : (
               <Text>Hold oprettet: {generationResult.teams_created}</Text>
@@ -1934,6 +2005,24 @@ function AdminPanel({ canFoodAdmin }: AdminPanelProps) {
               <PlannedTeamsList teams={plannedTeams} />
             )}
 
+            {generationWasDryRun &&
+              approveBeforeDeadline &&
+              generationCycle && (
+                <Alert
+                  color="orange"
+                  icon={<IconAlertCircle size={16} />}
+                  title="Deadline for ønsker er ikke nået"
+                >
+                  Deadline er{" "}
+                  {dayjs(generationCycle.wish_deadline).format(
+                    "D. MMMM YYYY [kl.] HH:mm",
+                  )}
+                  . Dem, der ikke har svaret endnu, bliver planlagt ud fra deres
+                  faste ugedage eller, hvis de ikke har nogen, alle datoer i
+                  perioden.
+                </Alert>
+              )}
+
             <Group justify="flex-end">
               {plannedTeams.length > 0 && (
                 <Button
@@ -1951,7 +2040,38 @@ function AdminPanel({ canFoodAdmin }: AdminPanelProps) {
                   Hent som regneark
                 </Button>
               )}
-              <Button onClick={() => setGenerationResult(null)}>Luk</Button>
+              {canApprove ? (
+                <>
+                  <Button
+                    variant="default"
+                    onClick={() => setGenerationResult(null)}
+                  >
+                    Annuller
+                  </Button>
+                  <Button
+                    color={approveBeforeDeadline ? "orange" : undefined}
+                    leftSection={<IconSend size={16} />}
+                    loading={generateTeamsMutation.isPending}
+                    onClick={() =>
+                      generateTeamsMutation.mutate({
+                        cycleId: generationCycle.id,
+
+                        dryRun: false,
+
+                        beforeDeadline: approveBeforeDeadline,
+
+                        planHash: generationResult.plan_hash,
+                      })
+                    }
+                  >
+                    {approveBeforeDeadline
+                      ? "Godkend før deadline og send ud"
+                      : "Godkend og send ud"}
+                  </Button>
+                </>
+              ) : (
+                <Button onClick={() => setGenerationResult(null)}>Luk</Button>
+              )}
             </Group>
           </Stack>
         </Modal>
@@ -1974,7 +2094,8 @@ interface CycleAdminCardProps {
 
   canFoodAdmin: boolean
 
-  onGenerate: (dryRun: boolean, beforeDeadline?: boolean) => void
+  /** Make a proposal; it is published only when approved from the preview. */
+  onGenerate: () => void
 
   isGenerating: boolean
 }
@@ -1990,12 +2111,6 @@ function CycleAdminCard({
 }: CycleAdminCardProps) {
   const [resetModalOpened, { open: openResetModal, close: closeResetModal }] =
     useDisclosure(false)
-
-  const [
-    generateModalOpened,
-
-    { open: openGenerateModal, close: closeGenerateModal },
-  ] = useDisclosure(false)
 
   const statusColors: Record<string, string> = {
     draft: "gray",
@@ -2063,35 +2178,19 @@ function CycleAdminCard({
       </SimpleGrid>
 
       {cycle.status !== "finalized" && (
-        <Group>
-          <Button
-            variant="light"
-            leftSection={<IconPlayerPlay size={16} />}
-            onClick={() => onGenerate(true)}
-            loading={isGenerating}
-          >
-            Forhåndsvisning
-          </Button>
+        <Stack gap={4} align="flex-start">
           <Button
             leftSection={<IconPlayerPlay size={16} />}
-            onClick={openGenerateModal}
+            onClick={onGenerate}
             loading={isGenerating}
           >
             Generer hold
           </Button>
-        </Group>
+          <Text size="xs" c="dimmed">
+            Du ser forslaget først. Intet sendes ud, før du godkender det.
+          </Text>
+        </Stack>
       )}
-
-      <GenerateTeamsModal
-        cycle={cycle}
-        opened={generateModalOpened}
-        onClose={closeGenerateModal}
-        onConfirm={(beforeDeadline) => {
-          closeGenerateModal()
-
-          onGenerate(false, beforeDeadline)
-        }}
-      />
 
       {/* A finalized cycle refuses regeneration, so the only way back to a new
           plan is to delete the teams and reopen the period for wishes. */}
@@ -2116,72 +2215,6 @@ function CycleAdminCard({
         </>
       )}
     </Card>
-  )
-}
-
-// Generate Teams Modal — a real run plans the period and tells every cook
-// their days, so it is confirmed first (the dry run needs no confirmation).
-
-interface GenerateTeamsModalProps {
-  cycle: FoodTeamCycle
-
-  opened: boolean
-
-  onClose: () => void
-
-  /** `beforeDeadline`: the admin chose to plan before the wish deadline. */
-  onConfirm: (beforeDeadline: boolean) => void
-}
-
-function GenerateTeamsModal({
-  cycle,
-  opened,
-  onClose,
-  onConfirm,
-}: GenerateTeamsModalProps) {
-  const beforeDeadline = dayjs(cycle.wish_deadline).isAfter(dayjs())
-
-  return (
-    <Modal
-      opened={opened}
-      onClose={onClose}
-      title={`Generer hold for ${cycle.name}`}
-      centered
-      size="md"
-    >
-      <Stack gap="md">
-        <Text size="sm">
-          Planen bliver gemt, og alle kokke får besked om, hvilke dage de skal
-          lave mad.
-        </Text>
-
-        {beforeDeadline && (
-          <Alert
-            color="orange"
-            icon={<IconAlertCircle size={16} />}
-            title="Deadline for ønsker er ikke nået"
-          >
-            Deadline er{" "}
-            {dayjs(cycle.wish_deadline).format("D. MMMM YYYY [kl.] HH:mm")}.
-            Dem, der ikke har svaret endnu, bliver planlagt ud fra deres faste
-            ugedage eller, hvis de ikke har nogen, alle datoer i perioden.
-          </Alert>
-        )}
-
-        <Group justify="flex-end">
-          <Button variant="default" onClick={onClose}>
-            Annuller
-          </Button>
-          <Button
-            color={beforeDeadline ? "orange" : undefined}
-            leftSection={<IconPlayerPlay size={16} />}
-            onClick={() => onConfirm(beforeDeadline)}
-          >
-            {beforeDeadline ? "Ja, generer før deadline" : "Ja, generer hold"}
-          </Button>
-        </Group>
-      </Stack>
-    </Modal>
   )
 }
 
@@ -3052,6 +3085,10 @@ function MyTeamCard({
       </Group>
 
       <TeamCooks cooks={cooks} />
+
+      <Group mt="sm">
+        <WriteToTeamButton userIds={cooks.map((c) => c.userId)} />
+      </Group>
     </Card>
   )
 }
@@ -3102,6 +3139,10 @@ function TeamCard({ team }: TeamCardProps) {
       </Group>
 
       <TeamCooks cooks={cooks} />
+
+      <Group mt="sm">
+        <WriteToTeamButton userIds={cooks.map((c) => c.userId)} />
+      </Group>
     </Card>
   )
 }

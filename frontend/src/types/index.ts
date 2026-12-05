@@ -2240,6 +2240,14 @@ export interface TeamGenerationResult {
 
   /** The plan date by date; also on a dry run, where nothing is saved. */
   teams: PlannedTeam[]
+
+  /** Fingerprint of the plan; sent back to approve exactly this plan.
+   * Absent from a backend older than this frontend. */
+  plan_hash?: string
+
+  /** The approval was refused because the plan changed since the preview:
+   * nothing was saved, and `teams` is the new plan. */
+  plan_changed?: boolean
 }
 
 export interface PlannedMember {

@@ -28,8 +28,8 @@ must be exercised through the browser, like a real user.
   - `/mad` (daglig madtilmelding), `/mad/rester` (rester-landingsside), `/mad/praeferencer`
   - Dashboard: `/`
 - **Generation finalises the cycle**: after a real (non-dry-run) generation the
-  cycle status becomes `finalized` ("Afsluttet") and the Generer/Forhåndsvisning
-  buttons disappear for that cycle.
+  cycle status becomes `finalized` ("Afsluttet") and the Generer hold
+  button disappears for that cycle.
 - **DEBUG mode runs Huey tasks synchronously** (`immediate`), so takeaway/leftovers
   notifications and emails are created immediately — recipients can see in-app
   notifications right after the action.
@@ -179,18 +179,18 @@ Logged in as **admin**, open **Madhold → Admin**.
      wishes still runs but everyone defaults to "available all dates". You can
      generate directly to test the happy path, but for a realistic run, submit at
      least 1–2 wishes via Phase 4 first, then return here.
-4. **Forhåndsvisning (dry-run)**: click **"Forhåndsvisning"** → a result modal
-   **"Holdgenerering resultat"** opens. Verify it reports **Hold oprettet: N**,
-   lists any **Ikke-tildelte personer** and **Advarsler**. Crucially, after
-   closing, the cycle's **Hold count stays 0** (dry-run did not persist) and
-   status is still "Indsamler ønsker".
-5. **Generer hold (real)**: click **"Generer hold"** → a confirmation modal
-   opens. Before the wish deadline it shows an orange "Deadline for ønsker er
-   ikke nået" warning and the button reads **"Ja, generer før deadline"**;
-   after it, **"Ja, generer hold"**. Confirm → green toast **"Hold
-   genereret"**, result modal again. Close it. Verify the card now shows status
-   **"Afsluttet"**, Hold > 0, and the Forhåndsvisning/Generer buttons are **gone**
-   (cannot regenerate a finalized cycle).
+4. **Forslag (dry-run)**: click **"Generer hold"** → a modal **"Forslag til
+   hold"** opens with the plan team by team, any **Ikke-tildelte personer** and
+   **Advarsler**. Click **Annuller**: the cycle's **Hold count stays 0** (the
+   preview did not persist) and status is still "Indsamler ønsker".
+5. **Godkend (real)**: click **"Generer hold"** again. Before the wish deadline
+   the preview shows an orange "Deadline for ønsker er ikke nået" warning and the
+   button reads **"Godkend før deadline og send ud"**; after it, **"Godkend og
+   send ud"**. Approve → green toast **"Hold genereret"**, result modal
+   **"Holdgenerering resultat"**. Close it. Verify the card now shows status
+   **"Afsluttet"**, Hold > 0, and the Generer hold button is **gone** (cannot
+   regenerate a finalized cycle). If someone changed a wish between preview and
+   approval, a yellow "Planen er ændret" toast shows the new plan to approve.
 6. **Inspect generated teams** in **Alle hold** (Phase 5) — confirm the new
    cycle's dates now have teams.
 
