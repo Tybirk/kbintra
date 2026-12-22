@@ -571,3 +571,47 @@ class HandoverUpdateSerializer(serializers.ModelSerializer):
             if "invite_on" in validated_data:
                 handover.invitations.filter(sent_at__isnull=True).update(send_on=handover.invite_on)
         return handover
+
+
+class InternalMoveSerializer(serializers.Serializer):
+    """Residents moving from one house to another within the community."""
+
+    from_house = serializers.SlugRelatedField(slug_field="slug", queryset=House.objects.all())
+    to_house = serializers.SlugRelatedField(slug_field="slug", queryset=House.objects.all())
+    residents = serializers.PrimaryKeyRelatedField(
+        many=True, queryset=User.objects.members(), required=False, default=list
+    )
+    bring_household = serializers.BooleanField(default=True)
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        from_house: House = attrs["from_house"]
+        to_house: House = attrs["to_house"]
+        residents: list[User] = attrs["residents"]
+        if from_house == to_house:
+            raise serializers.ValidationError({"to_house": "Vælg et andet hus end det gamle."})
+        for user in residents:
+            if user.house_id != from_house.id:
+                raise serializers.ValidationError(
+                    {"residents": f"{user.get_full_name()} bor ikke i {from_house.name}."}
+                )
+        if attrs["bring_household"]:
+            # Their children and cars are the household's: with someone staying
+            # behind, whose they are is a question for a person.
+            staying = (
+                User.objects.members()
+                .filter(house=from_house)
+                .exclude(pk__in=[u.pk for u in residents])
+            )
+            if staying.exists():
+                names = ", ".join(u.get_full_name() for u in staying)
+                raise serializers.ValidationError(
+                    {
+                        "bring_household": (
+                            f"Husstandens ting kan kun flytte med, når alle flytter. "
+                            f"{names} bliver boende i {from_house.name}."
+                        )
+                    }
+                )
+        elif not residents:
+            raise serializers.ValidationError("Vælg nogen, der flytter.")
+        return attrs

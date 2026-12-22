@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event"
 
 import { render } from "../test/testUtils"
 
-import HandoverPage from "./HandoverPage"
+import HandoverPage, { describeMove } from "./HandoverPage"
 
 import type { Handover, House } from "../types"
 
@@ -22,6 +22,8 @@ const mockCreate = vi.fn()
 
 const mockGetHouses = vi.fn()
 
+const mockMoveWithin = vi.fn()
+
 vi.mock("../api/houses", () => ({
   handoversApi: {
     list: () => mockList(),
@@ -35,6 +37,8 @@ vi.mock("../api/houses", () => ({
     cancel: vi.fn(),
 
     updateDates: vi.fn(),
+
+    moveWithin: (...args: unknown[]) => mockMoveWithin(...args),
   },
 
   housesApi: {
@@ -314,5 +318,105 @@ describe("HandoverPage", () => {
 
       reset_household: true,
     })
+  })
+
+  it("moves a household within the community with its things", async () => {
+    const house31: House = {
+      ...house40,
+      id: 13,
+      slug: "31",
+      name: "Kløverbakkevej 31",
+      inhabitants: [],
+      inhabitant_count: 0,
+    }
+
+    mockGetHouses.mockResolvedValue([house40, house31])
+
+    mockMoveWithin.mockResolvedValue({
+      residents: 2,
+      children: 0,
+      cars: 0,
+      description: true,
+      picture: false,
+      preferences: 4,
+      registrations: 0,
+      locked_registrations_left: [],
+    })
+
+    render(<HandoverPage />)
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Intern flytning" }),
+    )
+
+    const user = userEvent.setup()
+
+    const [fromSelect, toSelect] =
+      await screen.findAllByPlaceholderText("Vælg hus")
+
+    await user.click(fromSelect)
+
+    await user.click(
+      (
+        await screen.findAllByRole("option", {
+          name: "Kløverbakkevej 40",
+          hidden: true,
+        })
+      )[0],
+    )
+
+    await user.click(toSelect)
+
+    await user.click(
+      (
+        await screen.findAllByRole("option", {
+          name: "Kløverbakkevej 31",
+          hidden: true,
+        })
+      ).at(-1)!,
+    )
+
+    expect(await screen.findByLabelText("Gammel Et")).toBeChecked()
+
+    expect(screen.getByLabelText("Husstandens ting flytter med")).toBeChecked()
+
+    // Someone staying behind keeps the household's things where they are.
+    await user.click(screen.getByLabelText("Gammel To"))
+
+    expect(
+      screen.queryByLabelText("Husstandens ting flytter med"),
+    ).not.toBeInTheDocument()
+
+    await user.click(screen.getByLabelText("Gammel To"))
+
+    fireEvent.click(screen.getByRole("button", { name: "Flyt" }))
+
+    await waitFor(() => expect(mockMoveWithin).toHaveBeenCalled())
+
+    expect(mockMoveWithin.mock.calls[0][0]).toEqual({
+      from_house: "40",
+      to_house: "31",
+      residents: [70, 81],
+      bring_household: true,
+    })
+  })
+})
+
+describe("describeMove", () => {
+  it("names what moved and what stayed", () => {
+    expect(
+      describeMove({
+        residents: 2,
+        children: 1,
+        cars: 0,
+        description: true,
+        picture: true,
+        preferences: 4,
+        registrations: 1,
+        locked_registrations_left: ["2026-12-23", "2026-12-24"],
+      }),
+    ).toBe(
+      "Flyttet: 2 beboere, 1 barn, beskrivelse, billede, madpræferencer, 1 madtilmelding. 2 låste madtilmeldinger blev på det gamle hus.",
+    )
   })
 })

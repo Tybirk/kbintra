@@ -11,7 +11,12 @@ from rest_framework.exceptions import NotFound, PermissionDenied, ValidationErro
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .handover import invitation_email, mark_sent_and_mail, process_handover
+from .handover import (
+    invitation_email,
+    mark_sent_and_mail,
+    move_within_community,
+    process_handover,
+)
 from .models import Car, Child, Handover, House
 from .serializers import (
     CarCreateUpdateSerializer,
@@ -24,6 +29,7 @@ from .serializers import (
     HouseListSerializer,
     HouseSerializer,
     HouseUpdateSerializer,
+    InternalMoveSerializer,
 )
 
 
@@ -412,3 +418,25 @@ class HandoverInvitationPreviewView(APIView):
         first_name = request.query_params.get("first_name", "").strip()[:150]
         subject, body = invitation_email(first_name, f"{settings.SITE_URL}/register?token=…")
         return Response({"subject": subject, "body": body})
+
+
+class InternalMoveView(APIView):
+    """Staff: residents move to another house within the community, at once.
+
+    They keep their accounts and get no invitation; with the household's things
+    when the whole household moves (``handover.move_within_community``).
+    """
+
+    permission_classes = [permissions.IsAdminUser]
+
+    def post(self, request):
+        serializer = InternalMoveSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        summary = move_within_community(
+            data["from_house"].pk,
+            data["to_house"].pk,
+            [user.pk for user in data["residents"]],
+            data["bring_household"],
+        )
+        return Response(summary)

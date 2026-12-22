@@ -50,6 +50,7 @@ import type {
   HandoverIncomingInput,
   HandoverInvitation,
   House,
+  InternalMoveSummary,
   UserSummary,
 } from "../types"
 
@@ -74,6 +75,46 @@ function activeInhabitants(house: House | undefined): UserSummary[] {
   return (house?.inhabitants ?? []).filter((u) => u.is_active !== false)
 }
 
+function useHouseOptions(houses: House[] | undefined) {
+  return useMemo(
+    () =>
+      [...(houses ?? [])]
+        .sort((a, b) => houseNumber(a) - houseNumber(b))
+        .map((h) => ({ value: h.slug, label: h.name })),
+    [houses],
+  )
+}
+
+function plural(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`
+}
+
+/** What an internal move took along, as one sentence. */
+export function describeMove(summary: InternalMoveSummary): string {
+  const moved = [
+    summary.residents > 0 && plural(summary.residents, "beboer", "beboere"),
+    summary.children > 0 && plural(summary.children, "barn", "børn"),
+    summary.cars > 0 && plural(summary.cars, "bil", "biler"),
+    summary.description && "beskrivelse",
+    summary.picture && "billede",
+    summary.preferences > 0 && "madpræferencer",
+    summary.registrations > 0 &&
+      plural(summary.registrations, "madtilmelding", "madtilmeldinger"),
+  ].filter((part): part is string => Boolean(part))
+
+  const left = summary.locked_registrations_left.length
+
+  return [
+    moved.length > 0
+      ? `Flyttet: ${moved.join(", ")}.`
+      : "Der var intet at flytte.",
+    left > 0 &&
+      `${plural(left, "låst madtilmelding", "låste madtilmeldinger")} blev på det gamle hus.`,
+  ]
+    .filter(Boolean)
+    .join(" ")
+}
+
 function emptyPerson(): HandoverIncomingInput {
   return { first_name: "", last_name: "", email: "", phone_number: "" }
 }
@@ -93,6 +134,8 @@ const INVITATION_STATUS: Record<HandoverInvitation["status"], StatusStyle> = {
 export default function HandoverPage() {
   const [formOpen, setFormOpen] = useState(false)
 
+  const [moveOpen, setMoveOpen] = useState(false)
+
   const { data: handovers, isLoading } = useQuery({
     queryKey: QUERY_KEY,
     queryFn: handoversApi.list,
@@ -109,17 +152,23 @@ export default function HandoverPage() {
 
       <Group justify="space-between" mb="xs" wrap="nowrap">
         <Title order={2}>Ind- og udflytning</Title>
-        <Button
-          leftSection={<IconPlus size={16} />}
-          onClick={() => setFormOpen(true)}
-        >
-          Ny
-        </Button>
+        <Group gap="xs" wrap="nowrap">
+          <Button variant="default" onClick={() => setMoveOpen(true)}>
+            Intern flytning
+          </Button>
+          <Button
+            leftSection={<IconPlus size={16} />}
+            onClick={() => setFormOpen(true)}
+          >
+            Ny
+          </Button>
+        </Group>
       </Group>
 
       <Text size="sm" c="dimmed" mb="lg">
         Når et hus skifter hænder: vælg hvem der flytter ud, og hvem der flytter
-        ind. Resten sker af sig selv på de valgte dage.
+        ind. Resten sker af sig selv på de valgte dage. Flytter en beboer til et
+        andet hus her, så brug Intern flytning.
       </Text>
 
       {isLoading && <Loader />}
@@ -136,6 +185,8 @@ export default function HandoverPage() {
       </Stack>
 
       <HandoverFormModal opened={formOpen} onClose={() => setFormOpen(false)} />
+
+      <InternalMoveModal opened={moveOpen} onClose={() => setMoveOpen(false)} />
     </Container>
   )
 }
@@ -539,13 +590,7 @@ function HandoverFormModal({
 
   const people = incoming.filter((p) => p.first_name.trim() || p.email.trim())
 
-  const houseOptions = useMemo(
-    () =>
-      [...(houses ?? [])]
-        .sort((a, b) => houseNumber(a) - houseNumber(b))
-        .map((h) => ({ value: h.slug, label: h.name })),
-    [houses],
-  )
+  const houseOptions = useHouseOptions(houses)
 
   const { data: preview } = useQuery({
     queryKey: ["handovers", "preview", people[0]?.first_name ?? ""],
@@ -834,6 +879,211 @@ function HandoverFormModal({
           <Loader />
         )}
       </Modal>
+    </Modal>
+  )
+}
+
+function InternalMoveModal({
+  opened,
+  onClose,
+}: {
+  opened: boolean
+  onClose: () => void
+}) {
+  const queryClient = useQueryClient()
+
+  const isMobile = useMediaQuery("(max-width: 768px)")
+
+  const [fromSlug, setFromSlug] = useState<string | null>(null)
+
+  const [toSlug, setToSlug] = useState<string | null>(null)
+
+  const [residents, setResidents] = useState<string[]>([])
+
+  const [bringHousehold, setBringHousehold] = useState(true)
+
+  const { data: houses } = useQuery({
+    queryKey: ["houses"],
+    queryFn: housesApi.getHouses,
+    enabled: opened,
+  })
+
+  const houseOptions = useHouseOptions(houses)
+
+  const fromHouse = houses?.find((h) => h.slug === fromSlug)
+
+  const toHouse = houses?.find((h) => h.slug === toSlug)
+
+  const inhabitants = activeInhabitants(fromHouse)
+
+  // Nobody left behind, also when they have already been moved by hand.
+  const everyoneMoves = residents.length === inhabitants.length
+
+  const bring = everyoneMoves && bringHousehold
+
+  const alreadyThere = activeInhabitants(toHouse)
+
+  const reset = () => {
+    setFromSlug(null)
+
+    setToSlug(null)
+
+    setResidents([])
+
+    setBringHousehold(true)
+  }
+
+  const move = useMutation({
+    mutationFn: () =>
+      handoversApi.moveWithin({
+        from_house: fromSlug ?? "",
+        to_house: toSlug ?? "",
+        residents: residents.map(Number),
+        bring_household: bring,
+      }),
+    onSuccess: (summary) => {
+      queryClient.invalidateQueries({ queryKey: ["houses"] })
+
+      queryClient.invalidateQueries({ queryKey: QUERY_KEY })
+
+      notifications.show({
+        message: describeMove(summary),
+        color: "green",
+        autoClose: 10000,
+      })
+
+      reset()
+
+      onClose()
+    },
+    onError: (error) => showErrorNotification(error, "Kunne ikke flytte."),
+  })
+
+  const selectFrom = (slug: string | null) => {
+    setFromSlug(slug)
+
+    const chosen = houses?.find((h) => h.slug === slug)
+
+    setResidents(activeInhabitants(chosen).map((u) => String(u.id)))
+
+    setBringHousehold(true)
+  }
+
+  const children = fromHouse?.children?.length ?? 0
+
+  const cars = fromHouse?.cars?.length ?? 0
+
+  return (
+    <Modal
+      opened={opened}
+      onClose={onClose}
+      title="Intern flytning"
+      fullScreen={isMobile}
+      size="lg"
+    >
+      <Stack>
+        <Text size="sm" c="dimmed">
+          Beboere, der flytter til et andet hus her. De beholder deres bruger og
+          får ingen invitation. Det sker med det samme.
+        </Text>
+
+        <Select
+          label="Fra hus"
+          placeholder="Vælg hus"
+          data={houseOptions}
+          value={fromSlug}
+          onChange={selectFrom}
+          searchable
+          nothingFoundMessage="Intet hus"
+        />
+
+        <Select
+          label="Til hus"
+          placeholder="Vælg hus"
+          data={houseOptions.filter((o) => o.value !== fromSlug)}
+          value={toSlug}
+          onChange={setToSlug}
+          searchable
+          nothingFoundMessage="Intet hus"
+        />
+
+        {fromHouse && (
+          <Checkbox.Group
+            label="Hvem flytter"
+            description={
+              inhabitants.length === 0
+                ? "Der bor ingen i huset længere, så kun husstandens ting flytter."
+                : undefined
+            }
+            value={residents}
+            onChange={setResidents}
+          >
+            <Stack gap={6} mt="xs">
+              {inhabitants.map((u) => (
+                <Checkbox
+                  key={u.id}
+                  value={String(u.id)}
+                  label={`${u.first_name} ${u.last_name}`}
+                />
+              ))}
+            </Stack>
+          </Checkbox.Group>
+        )}
+
+        {fromHouse &&
+          (everyoneMoves ? (
+            <Checkbox
+              label="Husstandens ting flytter med"
+              description={`${plural(children, "barn", "børn")}, ${plural(cars, "bil", "biler")}, husets beskrivelse og billede, madpræferencer og de madtilmeldinger, der stadig kan ændres.`}
+              checked={bringHousehold}
+              onChange={(e) => setBringHousehold(e.currentTarget.checked)}
+            />
+          ) : (
+            <Text size="sm" c="dimmed">
+              Nogen bliver boende, så børn, biler og husets oplysninger bliver i{" "}
+              {fromHouse.name}. Ret dem selv bagefter, hvis de skal med.
+            </Text>
+          ))}
+
+        {toHouse && alreadyThere.length > 0 && (
+          <Alert
+            variant="light"
+            color="yellow"
+            icon={<IconInfoCircle size={16} />}
+          >
+            <Text size="sm">
+              Bor i {toHouse.name} nu:{" "}
+              {alreadyThere
+                .map((u) => `${u.first_name} ${u.last_name}`)
+                .join(", ")}
+              . Skal de flytte ud, så registrér det med Ny først, med husets
+              oplysninger nulstillet.
+            </Text>
+          </Alert>
+        )}
+
+        <Alert variant="light" icon={<IconInfoCircle size={16} />}>
+          <Text size="sm">
+            Madtilmeldinger, der allerede er låst, bliver på det gamle hus.
+            Madhold og grupper følger personen og ændres ikke.
+          </Text>
+        </Alert>
+
+        <Group justify="flex-end">
+          <Button variant="default" onClick={onClose}>
+            Fortryd
+          </Button>
+          <Button
+            loading={move.isPending}
+            disabled={
+              !fromSlug || !toSlug || (residents.length === 0 && !bring)
+            }
+            onClick={() => move.mutate()}
+          >
+            Flyt
+          </Button>
+        </Group>
+      </Stack>
     </Modal>
   )
 }
