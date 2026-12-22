@@ -12,6 +12,8 @@ import type {
   HandoverCreateInput,
   HandoverDatesInput,
   House,
+  InternalMoveInput,
+  InternalMoveSummary,
   InvitationEmailPreview,
 } from "../types"
 
@@ -211,6 +213,15 @@ export const handoversApi = {
     const response = await apiClient.get<InvitationEmailPreview>(
       "/houses/handovers/invitation-preview/",
       { params: { first_name: firstName } },
+    )
+
+    return response.data
+  },
+
+  async moveWithin(data: InternalMoveInput): Promise<InternalMoveSummary> {
+    const response = await apiClient.post<InternalMoveSummary>(
+      "/houses/internal-move/",
+      data,
     )
 
     return response.data

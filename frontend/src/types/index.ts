@@ -2866,6 +2866,36 @@ export interface HandoverCreateInput {
   incoming: HandoverIncomingInput[]
 }
 
+/** Residents moving to another house within the community, at once. */
+export interface InternalMoveInput {
+  from_house: string
+
+  to_house: string
+
+  residents: number[]
+
+  bring_household: boolean
+}
+
+/** What an internal move took along. */
+export interface InternalMoveSummary {
+  residents: number
+
+  children: number
+
+  cars: number
+
+  description: boolean
+
+  picture: boolean
+
+  preferences: number
+
+  registrations: number
+
+  locked_registrations_left: string[]
+}
+
 export interface HandoverDatesInput {
   handover_date?: string
 

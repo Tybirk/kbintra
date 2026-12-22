@@ -329,3 +329,95 @@ Med venlig hilsen,
 KB Intra
 """
     return subject, body
+
+
+def move_within_community(
+    from_house_id: int, to_house_id: int, resident_ids: list[int], bring_household: bool
+) -> dict:
+    """Move residents from one house to another at once, keeping their accounts.
+
+    Nobody is invited and nobody moves out: they just live somewhere else from
+    now on. With ``bring_household`` (only when the old house is left empty) the
+    household's things come along: children, cars, the house's description and
+    picture, meal preferences, and the meal registrations that can still be
+    changed. Registrations already locked stay with the old house, which is what
+    the kitchen and the accounts counted. Something the old household didn't have
+    (no picture, no preferences) leaves the new house's own as it is.
+
+    The old owners of the new house are a separate ind-/udflytning on that house.
+    """
+    from apps.food.models import MealPreference, MealRegistration
+    from apps.food.serializers import is_after_deadline
+    from apps.users.models import User
+
+    from .models import House
+
+    today = timezone.localdate()
+    summary: dict = {
+        "residents": len(resident_ids),
+        "children": 0,
+        "cars": 0,
+        "description": False,
+        "picture": False,
+        "preferences": 0,
+        "registrations": 0,
+        "locked_registrations_left": [],
+    }
+    with transaction.atomic():
+        from_house = House.objects.get(pk=from_house_id)
+        to_house = House.objects.get(pk=to_house_id)
+        for user in User.objects.filter(pk__in=resident_ids):
+            user.house = to_house
+            user.save(update_fields=["house"])
+        if not bring_household:
+            return summary
+
+        for child in from_house.children.all():
+            child.house = to_house
+            child.save(update_fields=["house"])
+            summary["children"] += 1
+        for car in from_house.cars.all():
+            car.house = to_house
+            car.save(update_fields=["house"])
+            summary["cars"] += 1
+
+        if from_house.description:
+            to_house.description = from_house.description
+            from_house.description = ""
+            summary["description"] = True
+        if from_house.profile_picture:
+            # The files themselves stay put: only the new house points at them now,
+            # so a reset of the old house later can't delete them.
+            old_files = [
+                (field.storage, field.name)
+                for field in (to_house.profile_picture, to_house.profile_picture_thumbnail)
+                if field
+            ]
+            to_house.profile_picture = from_house.profile_picture.name
+            to_house.profile_picture_thumbnail = from_house.profile_picture_thumbnail.name or None
+            from_house.profile_picture = None
+            from_house.profile_picture_thumbnail = None
+            for storage, name in old_files:
+                transaction.on_commit(lambda storage=storage, name=name: storage.delete(name))
+            summary["picture"] = True
+        fields = ["description", "profile_picture", "profile_picture_thumbnail"]
+        to_house.save(update_fields=fields)
+        from_house.save(update_fields=fields)
+
+        if MealPreference.objects.filter(house=from_house).exists():
+            MealPreference.objects.filter(house=to_house).delete()
+            summary["preferences"] = MealPreference.objects.filter(house=from_house).update(
+                house=to_house
+            )
+
+        for registration in MealRegistration.objects.filter(house=from_house, date__gte=today):
+            if is_after_deadline(registration.date):
+                summary["locked_registrations_left"].append(registration.date.isoformat())
+                continue
+            MealRegistration.objects.filter(house=to_house, date=registration.date).delete()
+            registration.house = to_house
+            registration.save(update_fields=["house"])
+            summary["registrations"] += 1
+
+    logger.info("Moved %s within the community, %s -> %s", summary, from_house, to_house)
+    return summary

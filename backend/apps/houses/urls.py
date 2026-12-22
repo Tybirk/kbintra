@@ -15,6 +15,7 @@ from .views import (
     HandoverListCreateView,
     HouseDetailView,
     HouseListView,
+    InternalMoveView,
     MyHouseView,
 )
 
@@ -37,5 +38,6 @@ urlpatterns = [
         HandoverInvitationPreviewView.as_view(),
         name="handover-invitation-preview",
     ),
+    path("internal-move/", InternalMoveView.as_view(), name="internal-move"),
     path("<slug:slug>/", HouseDetailView.as_view(), name="house-detail"),
 ]

@@ -4,6 +4,7 @@ from datetime import date, timedelta
 
 import pytest
 from django.core import mail
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.utils import timezone
 
 from apps.food.models import (
@@ -800,3 +801,100 @@ class TestGeneratorAndLeavers:
 def test_one_month_after_keeps_to_the_shorter_month():
     assert one_month_after(date(2026, 1, 31)) == date(2026, 2, 28)
     assert one_month_after(date(2026, 12, 15)) == date(2027, 1, 15)
+
+
+class TestMovingWithinTheCommunity:
+    MOVE_URL = "/api/houses/internal-move/"
+
+    @pytest.fixture
+    def house31(self, db):
+        house = House.objects.create(name="Kløverbakkevej 31", description="De gamle ejere")
+        MealPreference.objects.create(house=house, day_of_week=0, adults_meat=4)
+        return house
+
+    def _move(self, client, from_house, to_house, residents, **extra):
+        payload = {
+            "from_house": from_house.slug,
+            "to_house": to_house.slug,
+            "residents": [u.pk for u in residents],
+            **extra,
+        }
+        return client.post(self.MOVE_URL, payload, format="json")
+
+    def test_the_household_moves_with_its_things(
+        self, admin_client, house40, old_residents, house31, today
+    ):
+        house40.profile_picture = SimpleUploadedFile("familie.jpg", b"jpg")
+        house40.save()
+        open_day = today + timedelta(days=21)
+        locked_day = today + timedelta(days=1)
+        MealRegistration.objects.create(house=house40, date=open_day, adults_veg=3)
+        MealRegistration.objects.create(house=house40, date=locked_day, adults_veg=3)
+        MealRegistration.objects.create(house=house31, date=open_day, adults_meat=4)
+
+        response = self._move(admin_client, house40, house31, old_residents)
+
+        assert response.status_code == 200, response.data
+        assert response.data["residents"] == 2
+        assert response.data["locked_registrations_left"] == [locked_day.isoformat()]
+        for user in old_residents:
+            user.refresh_from_db()
+            assert user.house == house31 and user.moved_out_on is None
+        house31.refresh_from_db()
+        house40.refresh_from_db()
+        assert house31.description == "Familien Hansen"
+        assert house31.profile_picture.name.endswith(".jpg")
+        assert house31.profile_picture.storage.exists(house31.profile_picture.name)
+        assert not house40.description and not house40.profile_picture
+        assert list(house31.children.values_list("name", flat=True)) == ["Lille Hansen"]
+        assert list(house31.cars.values_list("license_plate", flat=True)) == ["AB12345"]
+        assert list(
+            MealPreference.objects.filter(house=house31).values_list("adults_veg", "adults_meat")
+        ) == [(2, 0)]
+        assert MealRegistration.objects.get(house=house31, date=open_day).adults_veg == 3
+        assert MealRegistration.objects.filter(house=house40, date=locked_day).exists()
+        assert not mail.outbox
+
+    def test_things_can_follow_people_who_already_moved(
+        self, admin_client, house40, old_residents, house31
+    ):
+        """Moved by hand first: an empty old house still hands its things over."""
+        User.objects.filter(pk__in=[u.pk for u in old_residents]).update(house=house31)
+
+        response = self._move(admin_client, house40, house31, [])
+
+        assert response.status_code == 200, response.data
+        assert house31.children.count() == 1 and house31.cars.count() == 1
+
+    def test_what_the_old_household_lacked_is_left_alone(
+        self, admin_client, house40, old_residents, house31
+    ):
+        MealPreference.objects.filter(house=house40).delete()
+
+        self._move(admin_client, house40, house31, old_residents)
+
+        assert MealPreference.objects.filter(house=house31, adults_meat=4).exists()
+
+    def test_with_someone_staying_behind_only_people_move(
+        self, admin_client, house40, old_residents, house31
+    ):
+        response = self._move(admin_client, house40, house31, old_residents[:1])
+        assert response.status_code == 400
+        assert "Gammel1" in str(response.data["bring_household"])
+
+        response = self._move(
+            admin_client, house40, house31, old_residents[:1], bring_household=False
+        )
+        assert response.status_code == 200, response.data
+        assert house40.children.count() == 1
+        old_residents[0].refresh_from_db()
+        assert old_residents[0].house == house31
+
+    def test_residents_must_live_in_the_old_house(
+        self, admin_client, house40, user_with_house, house31
+    ):
+        response = self._move(admin_client, house40, house31, [user_with_house])
+        assert response.status_code == 400
+
+    def test_only_staff_may_move_people(self, authenticated_client, house40, house31):
+        assert self._move(authenticated_client, house40, house31, []).status_code == 403
